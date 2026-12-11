@@ -1,0 +1,194 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # BackupPC network backup
+    # server, packaged
+    # unmodified from the
+    # adferrand/backuppc Docker
+    # Hub image (the image the
+    # BackupPC project links to;
+    # its packaging is MIT
+    # licensed), version-pinned
+    # to the 4.4.0-14 tag for
+    # amd64 and arm64 (verified
+    # from the Docker Hub API),
+    # not latest. BackupPC
+    # itself is GPL-3.0 licensed
+    # (see upstream-LICENSE.txt)
+    # and the BackupPC name is a
+    # trademark of its owner
+    # (see the .lang, disclosed
+    # in all 26 languages). One
+    # container, one published
+    # port, no external
+    # database: configuration,
+    # SSH keys and the backup
+    # pool are files in the TOS
+    # data folders below.
+    image: adferrand/backuppc:4.4.0-14
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The image declares three
+    # volumes: /etc/backuppc
+    # (config.pl, hosts and the
+    # htpasswd file),
+    # /home/backuppc (home of
+    # the backuppc user,
+    # including the SSH key pair
+    # generated on first start
+    # for SSH/rsync backups) and
+    # /data/backuppc (the backup
+    # pool and logs). Privacy:
+    # the pool holds copies of
+    # every backed-up file and
+    # the home folder holds a
+    # passphrase-less SSH
+    # private key, so anyone who
+    # can read these folders can
+    # read all backups and use
+    # the key; keep them
+    # private. Deleting the app
+    # data folders deletes the
+    # configuration, the keys
+    # and every backup
+    # (disclosed in all 26
+    # languages).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/etc:/etc/backuppc
+      - /Volume1/DockerAppData/__APP_ID__/home:/home/backuppc
+      - /Volume1/DockerAppData/__APP_ID__/data:/data/backuppc
+    # Admin web UI only (8080
+    # inside the container,
+    # lighttpd) at
+    # <NAS>:18474. The UI uses
+    # HTTP Basic authentication
+    # over plain unencrypted
+    # HTTP; trusted LAN only,
+    # never expose it to the
+    # internet (see the .lang,
+    # disclosed in all 26
+    # languages). This is the
+    # only published port;
+    # backups to target hosts
+    # are outbound connections
+    # (below), not published
+    # ports.
+    ports:
+      - "18474:8080"
+    # Timezone, a loopback proxy
+    # bypass, and SMTP_HOST
+    # pinned to 127.0.0.1 so
+    # notification mail is never
+    # relayed to the image
+    # default mail.example.org;
+    # mail notifications stay
+    # undelivered unless an
+    # administrator reconfigures
+    # msmtp. The admin username
+    # is "backuppc"; its
+    # password is NOT set here:
+    # the wrapper below
+    # generates a random one on
+    # first start (the image
+    # default password is never
+    # used).
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - SMTP_HOST=127.0.0.1
+    # user: "0:0" is DELIBERATE:
+    # the upstream entrypoint
+    # must start as root to
+    # create the backuppc user
+    # (uid/gid 1000:1000),
+    # install BackupPC into the
+    # data folders and start
+    # supervisord; the BackupPC
+    # daemon and the lighttpd
+    # web server then run as
+    # the unprivileged backuppc
+    # user (1000:1000), only
+    # supervisord stays root.
+    # No privileged mode, host
+    # networking or device
+    # access is needed (8080 is
+    # above the privileged port
+    # range). This root reason
+    # is disclosed in the .lang
+    # in all 26 languages and in
+    # the submission Remarks.
+    user: "0:0"
+    # Third-party connection
+    # disclosure: BackupPC
+    # connects OUT to the hosts
+    # an administrator
+    # configures for backup,
+    # over SSH/rsync (using the
+    # generated key in the home
+    # folder; the image disables
+    # SSH strict host key
+    # checking), SMB/CIFS, tar
+    # or FTP, and can ping those
+    # hosts. Nothing is sent
+    # anywhere until hosts are
+    # configured. No analytics
+    # or telemetry, and mail is
+    # pinned to 127.0.0.1
+    # (above). This is
+    # disclosed in the .lang in
+    # all 26 languages.
+    # Wrapper: on first start
+    # generate a random admin
+    # password (48 hex chars
+    # from /dev/urandom), store
+    # it in admin-password.txt
+    # in the etc data folder
+    # (mode 600), and pass it to
+    # the upstream entrypoint
+    # as BACKUPPC_WEB_PASSWD so
+    # the htpasswd file is
+    # created with it instead of
+    # the image default. On
+    # container recreation the
+    # same stored password is
+    # re-applied, so change it
+    # by editing that file (or
+    # delete it to regenerate).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /etc/backuppc /home/backuppc /data/backuppc
+        if [ ! -s /etc/backuppc/admin-password.txt ]; then
+          head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > /etc/backuppc/admin-password.txt
+          chmod 600 /etc/backuppc/admin-password.txt
+        fi
+        BACKUPPC_WEB_USER=backuppc
+        BACKUPPC_WEB_PASSWD=$(cat /etc/backuppc/admin-password.txt)
+        export BACKUPPC_WEB_USER BACKUPPC_WEB_PASSWD
+        exec /entrypoint.sh /usr/bin/supervisord -c /etc/supervisord.conf
+    # Healthcheck: the probe
+    # uses the image's own perl
+    # to HTTP-GET / on the web
+    # port and require the
+    # lighttpd redirect (301)
+    # or an auth reply (401):
+    # exit 0 when the UI serves
+    # HTTP, exit 1 when nothing
+    # listens (verified live).
+    # start_period covers the
+    # first-start BackupPC
+    # installation.
+    healthcheck:
+      test: ["CMD", "perl", "-MIO::Socket::INET", "-e", "$s=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>8080,Timeout=>5) or exit 1; print $s \"GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n\"; $r=<$s>; exit($r && $r =~ m{HTTP/1\\.[01] (301|302|401)} ? 0 : 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18474
+    protocol: http
